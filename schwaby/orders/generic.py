@@ -477,10 +477,24 @@ class OrderBuilder(EnumEnforcer):
     # RequestedDestination
     def set_requested_destination(self, requested_destination):
         '''
-        Ask for the order to be routed to a specific venue. See
-        :class:`~schwaby.orders.common.Destination` for the values Schwab
-        accepts. Omit it and Schwab routes the order itself, which is what
-        almost everyone wants.
+        Set ``requestedDestination``, the field Schwab's order schema names
+        as the venue selector, from
+        :class:`~schwaby.orders.common.Destination`. Omit it and Schwab
+        routes the order itself, which is what almost everyone wants.
+
+        .. warning::
+
+          **Schwab refused every venue in upstream's live order previews.**
+          In the measurements in `schwab-py issue #335
+          <https://github.com/alexgolec/schwab-py/issues/335>`__, a preview
+          with any of the schema's venues, on market and limit orders alike,
+          returned HTTP 400 ("A validation error occurred while processing
+          the request."). A preview with ``destinationLinkName`` set, even to
+          a made-up venue, was accepted, and the value was not echoed back:
+          that field was accepted but ignored, so it does not route either.
+          That measurement is upstream's, from previews only; this project
+          has not verified it, and no order was placed. An account with
+          other entitlements may see a different result.
         '''
         requested_destination = self.convert_enum(
             requested_destination, common.Destination)
@@ -501,13 +515,13 @@ class OrderBuilder(EnumEnforcer):
         Set the destination link name, which Schwab's schema types as a free
         string rather than an enumeration.
 
-        **This is probably not the method you want.** To route an order to a
-        particular venue, use
+        **This is probably not the method you want.** This field takes the
+        string Schwab's schema says it takes. It is not the venue selector,
+        and :class:`~schwaby.orders.common.Destination` does not apply to it
+        --- those values belong to ``requestedDestination``. In upstream's
+        live previews this field was accepted but ignored, and the venue
+        selector was refused: see
         :meth:`~schwaby.orders.generic.OrderBuilder.set_requested_destination`.
-        This field takes the string Schwab's schema says it takes. It is not
-        the venue selector, and :class:`~schwaby.orders.common.Destination`
-        does not apply to it --- those values belong to
-        ``requestedDestination``.
         '''
         self._destinationLinkName = destination_link_name
         return self
