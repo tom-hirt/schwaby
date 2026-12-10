@@ -382,7 +382,8 @@ Price History
 +++++++++++++
 
 Schwab provides price history for equities and ETFs. It does not provide price
-history for options, futures, or any other instruments.
+history for options, futures, or any other instruments. For overnight bars, see
+:ref:`overnight_equities`.
 
 In the raw API, fetching price history is somewhat complicated: the API offers a
 single endpoint :meth:`Client.get_price_history` that accepts a complex variety
@@ -472,6 +473,46 @@ Current Quotes
   :undoc-members:
 .. automethod:: schwaby.client.Client.get_quote
 .. automethod:: schwaby.client.Client.get_quotes
+
+.. _overnight_equities:
+
+++++++++++++++++++++++++
+Overnight equity trading
+++++++++++++++++++++++++
+
+.. note::
+
+   **Overnight equity data shows up only in a quote's** ``extended``
+   **section.** Participating U.S. equity exchanges first traded overnight on
+   Sunday 2026-12-06, from 9 p.m. Eastern. What follows is upstream's measurement,
+   from the live tests in `schwab-py pull request #338
+   <https://github.com/alexgolec/schwab-py/pull/338>`__ on that first night.
+   This project has not verified it:
+
+   - :meth:`get_quotes <schwaby.client.Client.get_quotes>` carried a fresh,
+     two-sided quote overnight only in each symbol's ``extended`` section.
+     ``quote`` stayed at the 8 p.m. close, ``regular`` was empty or zero,
+     and ``extended.totalVolume`` read 0 while trades were printing. Judge an
+     overnight quote by ``extended.quoteTime``, not by its volume.
+   - Streaming delivered no overnight equity data on ``LEVELONE_EQUITIES``
+     or ``CHART_EQUITY``, while a futures subscription on the same connection
+     kept updating. A live connection says nothing about whether its equity
+     data is current.
+   - Price history, from :meth:`get_price_history
+     <schwaby.client.Client.get_price_history>`, returned no overnight minute bars,
+     even with ``need_extended_hours_data=True``. The usual pre- and
+     post-market bars came back.
+   - :meth:`get_market_hours <schwaby.client.Client.get_market_hours>` listed
+     no overnight session. Its ``isOpen`` follows the session day's calendar,
+     not the clock: it read false at 22:09 on the Sunday, during overnight
+     trading, and true at 00:14 on the Monday, more than nine hours before
+     the regular open.
+   - An order cannot target the overnight session. Schwab's order preview
+     refused the session values ``EXTO`` and ``OVERNIGHT``, which
+     :class:`~schwaby.orders.common.Session` does not offer, and
+     ``SEAMLESS`` does not include it.
+
+   Schwab may change any of this as it adds overnight support.
 
 .. _option_chain:
 
@@ -706,6 +747,10 @@ Market Movers
 ------------
 Market Hours
 ------------
+
+During overnight trading, ``isOpen`` was seen to follow the session day's
+calendar, not the clock, and the schedule listed no overnight session: see
+:ref:`overnight_equities`.
 
 .. automethod:: schwaby.client.Client.get_market_hours
 .. autoclass:: schwaby.client.Client.MarketHours
