@@ -483,8 +483,8 @@ Overnight equity trading
 .. note::
 
    **Overnight equity data shows up only in a quote's** ``extended``
-   **section.** Participating U.S. equity exchanges first traded overnight on Sunday
-   2026-12-06, from 9 p.m. Eastern. What follows is upstream's measurement,
+   **section.** Participating U.S. equity exchanges first traded overnight on
+   Sunday 2026-12-06, from 9 p.m. Eastern. What follows is upstream's measurement,
    from the live tests in `schwab-py pull request #338
    <https://github.com/alexgolec/schwab-py/pull/338>`__ on that first night.
    This project has not verified it:
@@ -748,8 +748,9 @@ Market Movers
 Market Hours
 ------------
 
-``isOpen`` follows the session day's calendar, not the clock, and the schedule
-lists no overnight session: see :ref:`overnight_equities`.
+During overnight trading, ``isOpen`` was seen to follow the session day's
+calendar, not the clock, and the schedule listed no overnight session: see
+:ref:`overnight_equities`.
 
 .. automethod:: schwaby.client.Client.get_market_hours
 .. autoclass:: schwaby.client.Client.MarketHours
