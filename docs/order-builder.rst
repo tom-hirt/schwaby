@@ -275,6 +275,9 @@ these methods to do so.
   interface would have placed under the same label. Venue-observed in live
   trading.
 
+  None of these reaches the overnight session, and no ``session`` value
+  does: see :ref:`overnight_equities`.
+
 .. autoclass:: schwaby.orders.common::Session
   :members:
   :undoc-members:

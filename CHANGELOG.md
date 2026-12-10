@@ -32,6 +32,25 @@ The commit check holds a released section to its tag's text: see
 
 ---
 
+## Unreleased
+
+### Documented: overnight equity trading
+
+A new section of the client docs, "Overnight equity trading", says what
+Schwab's API served on the first night of overnight equity trading,
+2026-12-06:
+
+- fresh quotes only in a quote's `extended` section, with zero volume;
+- no overnight equity data on the stream, and no overnight bars in price
+  history;
+- a market-hours `isOpen` that follows the calendar rather than the clock;
+- no order session that reaches the overnight session.
+
+The price history, market hours, streaming and order-builder docs point to it.
+That measurement is upstream's, from the live tests in
+[schwab-py pull request #338](https://github.com/alexgolec/schwab-py/pull/338);
+this project made no live call. No code changes.
+
 ## 5.9.1
 
 *2026-11-23*

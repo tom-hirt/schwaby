@@ -815,7 +815,8 @@ equities and futures, providing OHLCV (Open/High/Low/Close/Volume) data.
 Equity Charts
 -------------
 
-Minute-by-minute OHLCV data for equities.
+Minute-by-minute OHLCV data for equities. No overnight bars were seen: see
+:ref:`overnight_equities`.
 
 .. automethod:: schwaby.streaming::StreamClient.chart_equity_subs
 .. automethod:: schwaby.streaming::StreamClient.chart_equity_unsubs
@@ -902,7 +903,8 @@ list.
 Equities Quotes
 ---------------
 
-Level one quotes for equities traded on NYSE, AMEX, and PACIFIC.
+Level one quotes for equities traded on NYSE, AMEX, and PACIFIC. No overnight
+quotes were seen: see :ref:`overnight_equities`.
 
 .. _level_one_equity_fractional:
 
