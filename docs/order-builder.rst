@@ -565,8 +565,22 @@ Requested Destination
 +++++++++++++++++++++
 
 By default, Schwab routes an order to whichever venue offers the best price.
-To ask for a particular one, set ``requestedDestination``. Whether the order
-actually executes there remains Schwab's decision.
+Schwab's order schema names ``requestedDestination`` as the field that asks for
+a particular one. Whether the order actually executes there remains Schwab's
+decision.
+
+.. warning::
+
+  **Schwab refused every venue in upstream's live order previews.** In the
+  measurements in `schwab-py issue #335
+  <https://github.com/alexgolec/schwab-py/issues/335>`__, a preview with any
+  of the schema's venues, on market and limit orders alike, returned HTTP 400
+  ("A validation error occurred while processing the request."). A preview
+  with ``destinationLinkName`` set, even to a made-up venue, was accepted, and
+  the value was not echoed back: that field was accepted but ignored, so it
+  does not route either. That measurement is upstream's, from previews only;
+  this project has not verified it, and no order was placed. An account with
+  other entitlements may see a different result.
 
 .. autoclass:: schwaby.orders.common::Destination
   :members:
