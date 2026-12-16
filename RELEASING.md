@@ -126,7 +126,7 @@ give that Python its own pin where it needs one.
 `gh pr merge <number> -R tom-hirt/schwaby --merge` keeps the reviewed commits
 in `main`'s history, never squashed or rebased, and GitHub deletes the head
 branch as it merges, so nothing pushes a branch deletion or rewrites a ref by
-hand. A release branch merges back the same way (step 10).
+hand. A release pull request merges the same way (step 9).
 
 ## Dependencies
 
@@ -166,10 +166,13 @@ runs.
 
 ## Cutting a release
 
-A release is made on a release branch of its own, `release/vX.Y.Z`, from a
-fixed base commit on `main`. The cut, the release gate, the release red-proof
-and the tag all happen there, and only fixes the release needs are added;
-then the branch merges back into `main`, and only after that is the release
+A release is cut on `main`. Its branch, `release-X.Y.Z`, is cut from
+`main`'s tip, and its pull request into `main` opens the cut. The cut, the
+release gate and the release red-proof happen on that branch, and only fixes
+the release needs are added to it, each as a pull request into the release
+branch. While the release pull request is open, no other pull request merges
+into `main`; work on other branches goes on, building and proving. The tag goes
+on the release pull request's merge commit, and only after that is the release
 created and published.
 
 **Every release has a tier, named when it is asked for, and the tier sets
@@ -183,15 +186,16 @@ LIGHT. No proof runs until the maintainer has called the release. A release
 goes when it is ready, with no limit on how often: the tiers, and a
 red-proof of only the entries whose code changed, keep each one cheap.
 
-1. **The release branch**, from the base the release is of:
+1. **The release branch**, from `main`'s tip:
 
    ```shell
    git fetch origin
    git rev-parse origin/main          # the base: name it in the sign-off
-   git switch -c release/vX.Y.Z origin/main
+   git switch -c release-X.Y.Z origin/main
    ```
 
-   Everything from here to the tag happens on this branch.
+   Everything from here to the release pull request's merge happens on this
+   branch.
 
 2. `CHANGELOG.md` — a new section, written for someone deciding whether to
    upgrade.
@@ -290,13 +294,22 @@ red-proof of only the entries whose code changed, keep each one cheap.
 
 7. **The cut:** every edit of steps 2 to 6 (the changelog section, the
    version bump, and any stale version prose step 4 found) in one commit,
-   `release: vX.Y.Z — headline`, pushed to the release branch:
+   `release: vX.Y.Z — headline`, pushed to the release branch, and the
+   release pull request into `main` opened at once:
 
    ```shell
    git add -A && git status --short   # read it: only the release's edits
    git commit -m 'release: vX.Y.Z — headline'
-   git push -u origin release/vX.Y.Z
+   git push -u origin release-X.Y.Z
+   gh pr create -R tom-hirt/schwaby --base main --head release-X.Y.Z \
+       --title 'release: vX.Y.Z — headline' --body-file ...
    ```
+
+   The body names the release's tier line, the base, and each proof job as
+   it is queued. From here until that pull request merges, no other pull
+   request merges into `main`: before merging any, check that no
+   `release-*` pull request is open, and if one is, name it and its proof
+   job and wait.
 
 8. **The proof, by tier.** A LIGHT release runs no release gate and no
    release red-proof: one pass of the suite on 3.14 and the build, `twine`
@@ -354,51 +367,51 @@ red-proof of only the entries whose code changed, keep each one cheap.
    waits at the publish workflow's `pypi` environment until someone approves
    it there.
 
-   **A fix the release needs goes onto the release branch, and nothing
-   else does.** Push it at once, so CI's full matrix runs on the new head.
-   Re-prove only the fix's own scope there: the sentinels it touches and,
-   for a FULL release, the red-proof entries whose reads it changes, as
-   queued jobs at the new head. The release gate and the release red-proof
-   are never run again from scratch, whatever the fix touches. A proof
-   that fails re-proves only what failed, never the whole run. The new head, with its CI
-   run passed, is the commit that is signed off and tagged. Work on `main`
-   goes on meanwhile and is not taken in: the base stays fixed.
+   **A fix the release needs goes as a pull request into the release
+   branch, and nothing else does.** Its base is `release-X.Y.Z`, never
+   `main`, and it merges there on its own touched tests, so the release pull
+   request's head moves and CI's full matrix runs on the new head. Re-prove
+   only the fix's own scope there: the sentinels it touches and, for a FULL
+   release, the red-proof entries whose reads it changes, as queued jobs at
+   the new head. The release gate and the release red-proof are never run
+   again from scratch, whatever the fix touches. A proof that fails
+   re-proves only what failed, never the whole run. The release branch's
+   head, with its CI run passed, is the proved head that is signed off.
 
-9. **The tag, on the proven head of the release branch:** `git tag -a vX.Y.Z`
-   on the commit the release gate and the release red-proof passed. Write the
-   message from a file — backticks in `git tag -m` are executed as command
-   substitution, which silently swallows words from the message.
+9. **Merge the release pull request,** at the proved head, with a merge
+   commit, never a squash or a rebase:
 
-10. **Push the tag, then merge the release branch back into `main` through
-    its pull request,** with a merge commit, never a squash or a rebase,
-    which would leave `main` without the tagged commit and the release unable
-    to publish:
+   ```shell
+   gh pr view <number> -R tom-hirt/schwaby --json headRefOid  # the proved head
+   gh pr merge <number> -R tom-hirt/schwaby --merge
+   ```
 
-    ```shell
-    git push origin vX.Y.Z
-    gh pr create -R tom-hirt/schwaby --base main --head release/vX.Y.Z \
-        --title 'release: vX.Y.Z' --body 'The release branch, merged back.'
-    gh pr merge <number> -R tom-hirt/schwaby --merge
-    ```
+   GitHub makes the merge commit, and deletes the release branch as it
+   merges (the repository deletes head branches on merge), so no branch is
+   deleted by hand. Since nothing else merged into `main` while the pull
+   request was open, the merge commit's tree is the proved head's.
 
-    GitHub makes the merge commit, and deletes the release branch as it
-    merges (the repository deletes head branches on merge), so no branch is
-    deleted by hand. The pull request's CI runs on the merged tree: if `main`
-    moved since the base, two branches that each pass can still fail
-    together. If it fails, the fault is in the combination, not in the
-    release: the tag stays where it is, and the fix goes onto `main` as an
-    ordinary change before the merge.
-
-    The tag stays on the release branch's head, which `main` now holds;
-    confirm it, then read `main`'s CI for the merge commit, every leg:
+10. **The tag, on the release pull request's merge commit,** once its tree is
+    checked to equal the proved head's:
 
     ```shell
     git fetch origin
-    git merge-base --is-ancestor vX.Y.Z origin/main
+    merge=$(gh pr view <number> -R tom-hirt/schwaby --json mergeCommit \
+        --jq .mergeCommit.oid)
+    test "$(git rev-parse "$merge^{tree}")" = \
+         "$(git rev-parse "<proved head>^{tree}")" \
+        && git tag -a vX.Y.Z "$merge" -F <message file> \
+        && git push origin vX.Y.Z
     ```
 
+    If the trees differ, `main` moved under the release: stop, tag nothing,
+    and say so. Write the message from a file — backticks in `git tag -m`
+    are executed as command substitution, which silently swallows words from
+    the message. Then read `main`'s CI for the merge commit, every leg.
+
 11. Create the release, only once `main` on GitHub holds the commit GitHub's
-    tag names, which it does once step 10 has merged the release branch back:
+    tag names, which it does when the tag is on the release pull request's
+    merge commit:
 
     ```shell
     git fetch origin
@@ -410,10 +423,11 @@ red-proof of only the entries whose code changed, keep each one cheap.
     GitHub's tag, not the local one: the release is made from GitHub's. A
     tag made without `-a` has no `^{}` line and is refused here; since a
     pushed tag is never moved (step 12), the release goes out as the next
-    patch version, tagged as step 9 says.
+    patch version, tagged as step 10 says.
 
-    A tag can name a commit `main` does not hold: a release branch not yet
-    merged back, or a tag pushed apart from either. The publish workflow
+    A tag can name a commit `main` does not hold: one on a release branch
+    whose pull request has not merged, or a tag pushed apart from either. The
+    publish workflow
     refuses such a commit too, but only once the release exists; this check
     stops it first.
 
@@ -443,7 +457,11 @@ red-proof of only the entries whose code changed, keep each one cheap.
 
 12. **A pushed tag is never moved.** A late change, a documentation fix
     included, goes into the next patch release, cut from `main` like any
-    other. git will not move a tag ref a client already holds, and says
+    other. A hotfix to a released version, when `main` holds changes that
+    must not ship with it, branches from that version's tag, and the same fix
+    reaches `main` by its own pull request; the publish workflow refuses a
+    commit `main` does not hold, so such a release is planned with the
+    maintainer before it is cut. git will not move a tag ref a client already holds, and says
     nothing while declining to, so anyone who fetched the old one keeps it
     silently, and the check most likely to care, whether this artifact
     matches the tag I audited, is exactly the one that gets a confident wrong
