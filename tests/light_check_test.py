@@ -12,11 +12,81 @@ import sys
 import sysconfig
 import tempfile
 import unittest
+from unittest import mock
 from venv import EnvBuilder
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHECK = os.path.join(ROOT, 'tools', 'light_check.py')
+SCANNERS = os.path.join(ROOT, 'tools', 'scanners.py')
 HOOKS = os.path.join(ROOT, 'tools', 'hooks')
+
+#: Stand-ins for bandit and detect-secrets, run as `python -m bandit` and
+#: `python -m detect_secrets` the way tools/scanners.py runs the real ones.
+#: Each reports a finding on every line of the files it is given that
+#: carries one of its marker words, in the real one's JSON shape, so a test
+#: chooses where a finding falls. Each writes its arguments to
+#: FAKE_SCANNER_LOG, and exits 2 when FAKE_SCANNER_FAIL names it.
+FAKE_SCANNER = '''\
+import json, os, sys
+NAME = %r
+MARKS = %r
+args = sys.argv[1:]
+if os.environ.get('FAKE_SCANNER_LOG'):
+    with open(os.environ['FAKE_SCANNER_LOG'], 'a') as f:
+        f.write(json.dumps([NAME] + args) + '\\n')
+if os.environ.get('FAKE_SCANNER_FAIL') == NAME:
+    sys.stderr.write(NAME + ' broke\\n')
+    sys.exit(2)
+files, skip = [], False
+for arg in args:
+    if skip:
+        skip = False
+    elif arg in ('-f', '--exclude-secrets'):
+        skip = True
+    elif not arg.startswith('-') and os.path.isfile(arg):
+        files.append(arg)
+found = []
+for name in files:
+    with open(name, encoding='utf-8') as f:
+        for number, line in enumerate(f, 1):
+            for mark, severity in MARKS:
+                if mark in line:
+                    found.append((name, number, mark, severity))
+if NAME == 'bandit':
+    print(json.dumps({'results': [
+        {'filename': './' + name, 'line_number': number,
+         'issue_severity': severity, 'issue_confidence': 'HIGH',
+         'test_id': 'B999', 'issue_text': mark + ' here'}
+        for name, number, mark, severity in found]}))
+else:
+    results = {}
+    for name, number, mark, severity in found:
+        results.setdefault(name, []).append(
+            {'type': mark, 'line_number': number})
+    print(json.dumps({'results': results}))
+'''
+
+#: The marker words: spelled in pieces, so this file's own lines carry none.
+HIGH_MARK = 'HIGH' + 'MARK'
+LOW_MARK = 'LOW' + 'MARK'
+SECRET_MARK = 'SECRET' + 'MARK'  # pragma: allowlist secret
+
+
+def fake_scanners(root):
+    '''A directory holding the stand-in scanners, to put on PYTHONPATH.'''
+    for name, marks in (('bandit', [(HIGH_MARK, 'HIGH'), (LOW_MARK, 'LOW')]),
+                        ('detect_secrets', [(SECRET_MARK, 'Fake Key')])):
+        os.makedirs(os.path.join(root, name))
+        with open(os.path.join(root, name, '__main__.py'), 'w') as f:
+            f.write(FAKE_SCANNER % (name, marks))
+    return root
+
+
+def scanners():
+    spec = importlib.util.spec_from_file_location('scanners', SCANNERS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 # The check refuses every commit without pyflakes, so each test that runs it
@@ -79,8 +149,8 @@ def forbidden():
 
 
 # What a walk of a copy skips: what is not the repository's own.
-NOT_THE_TREE = {'.git', '.venv', 'venv', '.uv-python', 'build', 'dist',
-                '__pycache__', '.pytest_cache', 'htmlcov', '.tox'}
+NOT_THE_TREE = {'.git', '.venv', 'venv', '.uv-python', '.scanners', 'build',
+                'dist', '__pycache__', '.pytest_cache', 'htmlcov', '.tox'}
 
 
 def the_tree(root):
@@ -274,7 +344,6 @@ class ScratchGitTest(unittest.TestCase):
         return head, index
 
     def test_a_decoy_repository_named_around_it_is_left_alone(self):
-        from unittest import mock
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         decoy = self.decoy(tmp.name)
@@ -306,6 +375,117 @@ class ScratchGitTest(unittest.TestCase):
                             'the decoy could not be reached at all')
 
 
+class ScannersTest(unittest.TestCase):
+    '''tools/scanners.py's judging, on reports given to it: which lines a
+    change makes, and which findings on them block.'''
+
+    def setUp(self):
+        self.scanners = scanners()
+
+    def test_changed_lines_are_each_hunks_new_side(self):
+        diff = ('diff --git a/a.py b/a.py\n'
+                '--- a/a.py\n+++ b/a.py\n'
+                '@@ -1 +1 @@\n-x\n+y\n'
+                '@@ -5,0 +6,3 @@\n+p\n+q\n+r\n'
+                '@@ -9,2 +11,0 @@\n-gone\n-gone\n'
+                'diff --git a/new.md b/new.md\n'
+                '--- /dev/null\n+++ b/new.md\n@@ -0,0 +1,2 @@\n+a\n+b\n'
+                'diff --git a/old.py b/old.py\n'
+                '--- a/old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n'
+                'diff --git "a/sp ace\\303\\251.py" "b/sp ace\\303\\251.py"\n'
+                '--- "a/sp ace\\303\\251.py"\n+++ "b/sp ace\\303\\251.py"\n'
+                '@@ -2 +2 @@\n-s\n+t\n')
+        self.assertEqual({'a.py': {1, 6, 7, 8}, 'new.md': {1, 2},
+                          'sp aceé.py': {2}},
+                         self.scanners.changed_lines(diff))
+
+    def test_a_high_bandit_finding_blocks_only_on_a_changed_line(self):
+        report = {'results': [
+            {'filename': './a.py', 'line_number': 2, 'issue_severity': 'HIGH',
+             'issue_confidence': 'HIGH', 'test_id': 'B602',
+             'issue_text': 'shell'},
+            {'filename': './a.py', 'line_number': 3, 'issue_severity': 'HIGH',
+             'issue_confidence': 'HIGH', 'test_id': 'B602',
+             'issue_text': 'shell'},
+            {'filename': 'a.py', 'line_number': 2,
+             'issue_severity': 'MEDIUM', 'issue_confidence': 'LOW',
+             'test_id': 'B108', 'issue_text': 'tmp'}]}
+        found = self.scanners.bandit_findings(report, {'a.py': {2}})
+        self.assertEqual([('a.py', 2, True), ('a.py', 3, False),
+                          ('a.py', 2, False)],
+                         [(f.path, f.line, f.blocking) for f in found])
+        self.assertIn('B602 (high severity, high confidence)', found[0].text)
+
+    def test_any_secret_on_a_changed_line_blocks(self):
+        report = {'results': {'docs/x.rst': [
+            {'type': 'Secret Keyword', 'line_number': 4},
+            {'type': 'Secret Keyword', 'line_number': 9}]}}
+        found = self.scanners.secret_findings(report, {'docs/x.rst': {4}})
+        self.assertEqual([('docs/x.rst', 4, True), ('docs/x.rst', 9, False)],
+                         [(f.path, f.line, f.blocking) for f in found])
+
+    def test_a_placeholder_is_not_a_secret_and_a_key_is(self):
+        placeholder = re.compile(self.scanners.PLACEHOLDER)
+        for value in ('APP_SECRET', 'YOUR_API_KEY', 'APIKEY', 'XXXXXX'):
+            self.assertTrue(placeholder.match(value), value)
+        # The access key id AWS's documentation uses as its example, and
+        # the same with no digit in it: keys, so never placeholders.
+        keys = ('AKIAIOSFODNN7EXAMPLE',  # pragma: allowlist secret
+                'AKIAIOSFODNNXEXAMPLE')  # pragma: allowlist secret
+        for value in keys + ('hunter2', '0x5EC07', 'Some_Real_Value'):
+            self.assertFalse(placeholder.match(value), value)
+
+    def test_a_lock_file_is_not_scanned_for_secrets(self):
+        not_secrets = self.scanners.NOT_SECRETS
+        self.assertTrue(not_secrets.search('tools/scanners.lock'))
+        self.assertTrue(not_secrets.search('requirements.lock'))
+        self.assertFalse(not_secrets.search('tools/scanners.py'))
+        self.assertFalse(not_secrets.search('docs/lock.rst'))
+
+    def test_a_missing_scanner_fails_and_says_how_to_install(self):
+        with mock.patch.dict(os.environ, {
+                self.scanners.PYTHON_VARIABLE: os.path.join(
+                    tempfile.gettempdir(), 'no-such-dir', 'python')}):
+            messages = self.scanners.messages(
+                ({'a.py': {1}}, lambda path: b'x = 1\n'))
+        self.assertEqual(1, len(messages))
+        message, blocks = messages[0]
+        self.assertTrue(blocks, 'a missing scanner passed')
+        self.assertIn('python tools/scanners.py --install', message)
+
+    def test_a_scanner_that_breaks_fails(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fakes = fake_scanners(os.path.join(tmp.name, 'fakes'))
+        with mock.patch.dict(os.environ, {
+                self.scanners.PYTHON_VARIABLE: sys.executable,
+                self.scanners.PATH_VARIABLE: fakes,
+                'FAKE_SCANNER_FAIL': 'detect_secrets'}):
+            messages = self.scanners.messages(
+                ({'a.py': {1}}, lambda path: b'x = 1\n'))
+        self.assertEqual(1, len(messages))
+        message, blocks = messages[0]
+        self.assertTrue(blocks, 'a broken scanner passed')
+        self.assertIn('detect_secrets exited 2', message)
+
+    def test_findings_off_the_change_are_counted_not_judged(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fakes = fake_scanners(os.path.join(tmp.name, 'fakes'))
+        text = ('x = 1  # %s\ny = 2  # %s\nz = 3  # %s\n'
+                % (HIGH_MARK, LOW_MARK, SECRET_MARK)).encode()
+        with mock.patch.dict(os.environ, {
+                self.scanners.PYTHON_VARIABLE: sys.executable,
+                self.scanners.PATH_VARIABLE: fakes}):
+            messages = self.scanners.messages(
+                ({'pkg/a.py': {2}}, lambda path: text))
+        self.assertEqual(
+            [('pkg/a.py:2: bandit B999 (low severity, high confidence): '
+              '%s here (reported, not blocking)' % LOW_MARK, False),
+             ('the security scanners found 2 more on lines this change '
+              'leaves alone; not judged', False)], messages)
+
+
 class HooksTest(unittest.TestCase):
     '''The hooks as files, which needs no pyflakes to read.'''
 
@@ -327,7 +507,6 @@ class LightCheckTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.repo = self.tmp.name
         # Nothing from a surrounding git process: run inside a hook, git
         # exports GIT_INDEX_FILE and friends, and they would point these
         # commands at the outer repository.
@@ -335,6 +514,18 @@ class LightCheckTest(unittest.TestCase):
                     if not k.startswith('GIT_')}
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_CONFIG_NOSYSTEM='1')
+        # The check fails without its security scanners, so every test here
+        # runs it with the stand-ins, which find nothing a test's file does
+        # not ask them to; the real scanners are never installed for a test.
+        self.scanners_log = os.path.join(self.tmp.name, 'scanners.log')
+        self.env.update(
+            LIGHTCHECK_SCANNER_PYTHON=sys.executable,
+            LIGHTCHECK_SCANNER_PATH=fake_scanners(
+                os.path.join(self.tmp.name, 'fakes')),
+            FAKE_SCANNER_LOG=self.scanners_log)
+        self.env.pop('FAKE_SCANNER_FAIL', None)
+        self.repo = os.path.join(self.tmp.name, 'repo')
+        os.makedirs(self.repo)
         self.git('init', '-q')
         self.git('config', 'user.name', 'test')
         self.git('config', 'user.email', 'test@example.invalid')
@@ -795,8 +986,8 @@ class LightCheckTest(unittest.TestCase):
     def hook_checkout(self):
         # The hooks as git runs them, from a checkout's tools/.
         os.makedirs(os.path.join(self.repo, 'tools', 'hooks'))
-        for name in ['light_check.py'] + ['hooks/' + h
-                                          for h in os.listdir(HOOKS)]:
+        for name in ['light_check.py', 'scanners.py'] + [
+                'hooks/' + h for h in os.listdir(HOOKS)]:
             shutil.copy2(os.path.join(ROOT, 'tools', name),
                          os.path.join(self.repo, 'tools', name))
         # Empty, so a hook that misses every stand-in fails by name.
@@ -954,3 +1145,88 @@ class LightCheckTest(unittest.TestCase):
         self.assertEqual(0, code, 'pre-merge-commit refused a clean merge: '
                          + out)
         self.assertEqual('active', self.last_ran())
+
+    def scanned(self):
+        '''Each scanner run, as [name, its arguments].'''
+        if not os.path.exists(self.scanners_log):
+            return []
+        with open(self.scanners_log) as f:
+            return [json.loads(line) for line in f]
+
+    def test_a_high_finding_on_a_staged_line_is_refused(self):
+        self.stage('mod.py', 'import os\n\n\ndef f():\n'
+                   '    return 1  # %s\n' % HIGH_MARK)
+        code, out = self.check()
+        self.assertEqual(1, code, 'a HIGH finding on a staged line was let '
+                         'through: ' + out)
+        self.assertIn('light check: mod.py:5: bandit B999 (high severity, '
+                      'high confidence): %s here\n' % HIGH_MARK, out)
+        # Positive control: the same finding on a line the next change
+        # leaves alone is counted, not judged.
+        self.git('commit', '-q', '-m', 'as it was')
+        self.stage('mod.py', 'import os\n\n\ndef f():\n'
+                   '    return 1  # %s\n\n\ndef g():\n    return 2\n'
+                   % HIGH_MARK)
+        code, out = self.check()
+        self.assertEqual(0, code, 'a finding off the change blocked it: '
+                         + out)
+        self.assertIn('found 1 more on lines this change leaves alone', out)
+
+    def test_a_secret_on_a_staged_line_is_refused_in_any_text_file(self):
+        self.stage('notes.md', 'A note.\n\nkey: %s\n' % SECRET_MARK)
+        code, out = self.check()
+        self.assertEqual(1, code, 'a secret on a staged line was let '
+                         'through: ' + out)
+        self.assertIn('light check: notes.md:3: detect-secrets: Fake Key\n',
+                      out)
+        runs = [run for run in self.scanned() if run[0] == 'detect_secrets']
+        self.assertEqual(1, len(runs), runs)
+        self.assertIn('--no-verify', runs[0], 'detect-secrets may verify a '
+                      'secret over the network')
+        # Positive control: a lower bandit finding is reported, and passes.
+        self.stage('notes.md', 'A note.\n')
+        self.stage('mod.py', 'import os\n\n\ndef f():\n'
+                   '    return 1  # %s\n' % LOW_MARK)
+        code, out = self.check()
+        self.assertEqual(0, code, 'a LOW finding blocked: ' + out)
+        self.assertIn('(reported, not blocking)', out)
+
+    def test_a_lock_file_is_never_given_to_detect_secrets(self):
+        self.stage('deps.lock', 'x==1 --hash=sha256:%s\n' % SECRET_MARK)
+        self.stage('other.txt', 'plain\n')
+        code, out = self.check()
+        self.assertEqual(0, code, 'a lock file was scanned for secrets: '
+                         + out)
+        runs = [run for run in self.scanned() if run[0] == 'detect_secrets']
+        self.assertEqual(1, len(runs), runs)
+        self.assertNotIn('deps.lock', runs[0])
+        self.assertIn('other.txt', runs[0])
+
+    def test_the_check_fails_without_its_scanners(self):
+        self.env['LIGHTCHECK_SCANNER_PYTHON'] = os.path.join(
+            self.tmp.name, 'missing', 'python')
+        self.stage('mod.py', 'import os\n\n\ndef f():\n    return 2\n')
+        code, out = self.check()
+        self.assertEqual(1, code, 'the check passed with no scanners: '
+                         + out)
+        self.assertIn('the security scanners are not installed', out)
+        self.assertIn('python tools/scanners.py --install', out)
+
+    def test_scanners_judge_a_branch_since_its_base_as_a_script(self):
+        # As CI runs it: a branch's change since its merge base, read from
+        # HEAD, refused for a HIGH finding on a line the branch adds.
+        base = self.git('rev-parse', 'HEAD').stdout.decode().strip()
+        self.git('checkout', '-q', '-b', 'topic')
+        self.stage('mod.py', 'import os\n\n\ndef f():\n'
+                   '    return 1  # %s\n' % HIGH_MARK)
+        self.git('commit', '-q', '-m', 'topic')
+        out = subprocess.run(
+            [sys.executable, '-I', '-B', SCANNERS, '--base', base],
+            cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(1, out.returncode, out.stdout + out.stderr)
+        self.assertIn('scanners: mod.py:5: bandit B999', out.stdout)
+        # Positive control: the base against itself changes nothing.
+        out = subprocess.run(
+            [sys.executable, '-I', '-B', SCANNERS, '--base', 'HEAD'],
+            cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)

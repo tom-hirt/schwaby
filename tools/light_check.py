@@ -43,7 +43,12 @@ commit will contain:
    clone's forbidden list, `git config --add lightcheck.forbidden WORD`.
    The list lives in the clone's own configuration, so the repository
    never carries the words it keeps out.
-   The whole file, not only its added lines, and any case.
+   The whole file, not only its added lines, and any case;
+ * the security scanners (tools/scanners.py) find nothing that blocks on a
+   staged line: a bandit finding of HIGH severity, or any secret
+   detect-secrets finds. They run from .scanners/, which
+   `python tools/scanners.py --install` builds, and their absence fails the
+   check.
 
 It names the touched sentinels, from the index's tools/reads.json: the test
 modules whose reads include a file the commit changes. They are the tests to
@@ -945,6 +950,11 @@ def main():
     for message in changelog_changes():
         print('light check: ' + message)
         failed = True
+    scanners = _load(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  'scanners.py'))
+    for message, blocks in scanners.messages(scanners.staged()):
+        print('light check: ' + message)
+        failed = failed or blocks
     check = git('diff', '--cached', '--check', check=False)
     if check.returncode != 0:
         sys.stdout.write(re.sub(r'(?m)^(?=.)', 'light check: ',

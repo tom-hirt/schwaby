@@ -1,0 +1,7 @@
+# The security scanners the light check runs, kept out of setup.py's dev
+# extra and requirements.lock so their dependencies can never move the
+# suite's. tools/scanners.lock pins them, with every file's hash, for every
+# Python schwaby supports; `python tools/scanners.py --install` builds
+# .scanners/ from it.
+bandit==1.9.4
+detect-secrets==1.5.0

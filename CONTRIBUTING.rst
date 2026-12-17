@@ -50,11 +50,23 @@ Name the version, as above.
 The ``-e`` matters: without it you edit the source tree and test the copy in
 ``site-packages``, and the two drift the moment you change anything.
 
-Then turn on the commit hooks:
+Then install the security scanners and turn on the commit hooks:
 
 .. code-block:: shell
 
+  python tools/scanners.py --install
   git config core.hooksPath tools/hooks
+
+The first builds ``.scanners/``, a virtualenv of its own holding bandit and
+detect-secrets at the exact versions ``tools/scanners.lock`` pins, each file
+checked against its hash; it is kept apart so their dependencies never move
+the suite's. The hooks refuse every commit until it exists. On each commit
+they scan what is staged: a bandit finding of HIGH severity, or any secret
+detect-secrets finds, on a line the commit adds or changes refuses it, and
+anything else they find is reported. A known false positive is marked on
+its line, ``# nosec B602`` (naming the bandit test) or
+``# pragma: allowlist secret``. CI runs the same scanners on every pull
+request.
 
 They run ``tools/light_check.py`` on what you are about to commit (measured at
 under a tenth of a second for an eight-file commit): every staged Python file

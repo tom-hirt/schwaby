@@ -93,7 +93,8 @@
   "tools/redproof.py",
   "tools/redproof_audit.py",
   "tools/redproof_cases.py",
-  "tools/repeat.py"
+  "tools/repeat.py",
+  "tools/scanners.py"
  ],
  "tests/http_module_test.py": [
   "schwaby/__init__.py",
@@ -111,6 +112,7 @@
  "tests/light_check_test.py": [
   "*",
   "CHANGELOG.md",
+  "requirements.lock",
   "schwaby/client/base.py",
   "setup.cfg",
   "tests/",
@@ -126,7 +128,9 @@
   "tools/hooks/pre-merge-commit",
   "tools/light_check.py",
   "tools/reads.json",
-  "tools/redproof_cases.py"
+  "tools/redproof_cases.py",
+  "tools/scanners.lock",
+  "tools/scanners.py"
  ],
  "tests/orders/common_test.py": [
   "schwaby/__init__.py",
