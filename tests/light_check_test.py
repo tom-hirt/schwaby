@@ -62,7 +62,7 @@ else:
     results = {}
     for name, number, mark, severity in found:
         results.setdefault(name, []).append(
-            {'type': mark, 'line_number': number})
+            {'type': severity, 'line_number': number})
     print(json.dumps({'results': results}))
 '''
 
