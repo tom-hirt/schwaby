@@ -1190,10 +1190,11 @@ class LightCheckTest(unittest.TestCase):
     def test_the_scanners_run_without_the_hooks_environment(self):
         # Neither a proxy, a token nor a module path a contributor exports
         # reaches a scanner: only what an interpreter needs to start.
+        # (Not PYTHONHOME: the hook's own interpreter would not start.)
         self.env.update(HTTPS_PROXY='http://proxy.invalid:1',
                         HTTP_PROXY='http://proxy.invalid:1',
                         GITHUB_TOKEN='x', PYTHONSTARTUP='/x.py',
-                        PYTHONHOME='/x', REQUESTS_CA_BUNDLE='/x.pem')
+                        REQUESTS_CA_BUNDLE='/x.pem')
         self.stage('mod.py', 'import os\n\n\ndef f():\n    return 2\n')
         code, out = self.check()
         self.assertEqual(0, code, out)
