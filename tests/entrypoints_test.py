@@ -33,6 +33,8 @@ class EntrypointTest(unittest.TestCase):
         'test_repeat_runs_as_a_script',
         'reads.py': 'entrypoints_test.py::EntrypointTest::'
         'test_reads_runs_as_a_script',
+        'scanners.py': 'light_check_test.py::LightCheckTest::'
+        'test_scanners_judge_a_branch_since_its_base_as_a_script',
         'hooks/pre-commit': 'light_check_test.py::LightCheckTest::'
         'test_a_commit_or_merge_through_the_hooks_is_refused_and_named',
         'hooks/pre-merge-commit': 'light_check_test.py::LightCheckTest::'
@@ -46,7 +48,7 @@ class EntrypointTest(unittest.TestCase):
     # The ones whose test runs the light check, which refuses every commit
     # without pyflakes: that test skips where [dev] is not installed,
     # except in CI, which sets CI=true.
-    NEED_PYFLAKES = {'light_check.py', 'hooks/pre-commit',
+    NEED_PYFLAKES = {'light_check.py', 'scanners.py', 'hooks/pre-commit',
                      'hooks/pre-merge-commit'}
 
     def setUp(self):

@@ -1,0 +1,57 @@
+name: scanners
+
+# The light check's security scanners, bandit and detect-secrets, on every
+# push and pull request, so a change made where the commit hooks never ran
+# is judged too. They are installed from tools/scanners.lock, every file
+# checked against its hash, and judge the lines the change adds since its
+# base: a HIGH bandit finding or any secret on one fails the job.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+    # By commit, not by tag: a tag can be moved to other code.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        # The whole history, so the change's merge base is there to diff
+        # against.
+        fetch-depth: 0
+        # The job runs the change's own code; it needs no token after the
+        # checkout, so none is left in .git/config for that code to read.
+        persist-credentials: false
+    # The exact 3.12 build .python-versions pins, as the test jobs run it.
+    - name: Pinned Python 3.12
+      id: pin
+      shell: bash
+      run: |
+        version=$(tr -d '\r' < .python-versions | grep -E '^3\.12\.[0-9]+$') || {
+          echo "no pin for 3.12 in .python-versions"; exit 1; }
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3: setup-uv publishes no floating major tag
+      with:
+        version: "0.13.4"
+        python-version: ${{ steps.pin.outputs.version }}
+        activate-environment: true
+    - name: Install the scanners
+      run: python tools/scanners.py --install
+    # A pull request is judged against its base; a push against the commit
+    # it replaced. A push that starts a branch has no such commit (git sends
+    # zeros), and a manual run has none at all: both are judged against
+    # main.
+    - name: Scan the change
+      shell: bash
+      run: |
+        base="$BASE"
+        if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+          base=origin/main
+        fi
+        python tools/scanners.py --base "$base"
+      env:
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
