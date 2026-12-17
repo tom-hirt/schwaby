@@ -101,6 +101,10 @@ def _scanner_command(module):
             'the security scanners are not installed (%s is missing); %s '
             'builds them from tools/scanners.lock' % (python, INSTALL))
     env = dict(os.environ)
+    # UTF-8 mode: detect-secrets opens files in the locale's encoding and
+    # skips, without a word, one that does not decode (on Windows, a UTF-8
+    # file holding a curly quote). judge() gives it UTF-8 copies only.
+    env['PYTHONUTF8'] = '1'
     extra = os.environ.get(PATH_VARIABLE)
     if extra:
         env['PYTHONPATH'] = extra
@@ -184,12 +188,16 @@ def _entries(range_args):
 def changed_lines(range_args):
     '''{path: the line numbers the change adds or modifies}, from each
     file's own `-U0` patch. A renamed file's patch names both of its paths,
-    so only what the rename changed counts.'''
+    so only what the rename changed counts. -a writes the patch as text
+    whatever the file's attributes say: one marked `-diff` or `binary`
+    would otherwise have no hunks, and every line in it would read as left
+    alone.'''
     changed = {}
     for path, before in _entries(range_args):
         names = [path] if before == path else [before, path]
         changed[path] = hunk_lines(
-            git('diff', *range_args, *_PLAIN, '-U0', '-M', '--', *names))
+            git('diff', *range_args, *_PLAIN, '-a', '-U0', '-M', '--',
+                *names))
     return changed
 
 
@@ -261,6 +269,10 @@ def judge(changed, content):
             if b'\0' in data:
                 binary += 1
                 continue
+            # Valid UTF-8, whatever the file's own encoding: a byte that is
+            # not becomes U+FFFD, which keeps every line where it was, and
+            # a key written in ASCII is found in a Latin-1 file too.
+            data = data.decode('utf-8', 'replace').encode('utf-8')
             target = os.path.join(files, str(n), path.rsplit('/', 1)[-1])
             os.makedirs(os.path.dirname(target))
             with open(target, 'wb') as f:
@@ -330,7 +342,9 @@ def _blob(spec):
 
 def staged():
     '''The staged change against HEAD: (changed lines, content).'''
-    return changed_lines(['--cached']), lambda path: _blob(':' + path)
+    # :0:, the index's stage 0, in full: a path that itself starts with a
+    # digit and a colon would read as a stage number after a bare ':'.
+    return changed_lines(['--cached']), lambda path: _blob(':0:' + path)
 
 
 def since(base):

@@ -1239,6 +1239,29 @@ class LightCheckTest(unittest.TestCase):
         self.assertEqual(1, code, 'a run that found no canary passed: ' + out)
         self.assertIn('did not report the key in its canary', out)
 
+    def test_a_secret_in_a_latin_1_file_is_refused(self):
+        # detect-secrets skips a file that does not decode, without a word:
+        # it is given a UTF-8 copy, its lines where they were.
+        with open(os.path.join(self.repo, 'notes.txt'), 'wb') as f:
+            f.write(b'caf\xe9\nkey: ' + SECRET_MARK.encode() + b'\n')
+        self.git('add', 'notes.txt')
+        code, out = self.check()
+        self.assertEqual(1, code, 'a secret in a Latin-1 file was let '
+                         'through: ' + out)
+        self.assertIn('light check: notes.txt:2: detect-secrets: Fake Key\n',
+                      out)
+
+    def test_a_secret_in_a_file_marked_not_to_diff_is_refused(self):
+        # A file its attributes mark -diff has no hunks in a plain patch,
+        # and every line in it would read as one the change leaves alone.
+        self.stage('.gitattributes', '*.md -diff\n')
+        self.stage('notes.md', 'A note.\nkey: %s\n' % SECRET_MARK)
+        code, out = self.check()
+        self.assertEqual(1, code, 'a secret in a -diff file was let '
+                         'through: ' + out)
+        self.assertIn('light check: notes.md:2: detect-secrets: Fake Key\n',
+                      out)
+
     def test_a_binary_file_is_counted_not_scanned(self):
         with open(os.path.join(self.repo, 'blob.bin'), 'wb') as f:
             f.write(b'\0\1' + SECRET_MARK.encode())
