@@ -17,11 +17,15 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7
+    # By commit, not by tag: a tag can be moved to other code.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         # The whole history, so the change's merge base is there to diff
         # against.
         fetch-depth: 0
+        # The job runs the change's own code; it needs no token after the
+        # checkout, so none is left in .git/config for that code to read.
+        persist-credentials: false
     # The exact 3.12 build .python-versions pins, as the test jobs run it.
     - name: Pinned Python 3.12
       id: pin

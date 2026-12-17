@@ -23,13 +23,18 @@ HOOKS = os.path.join(ROOT, 'tools', 'hooks')
 #: Stand-ins for bandit and detect-secrets, run as `python -m bandit` and
 #: `python -m detect_secrets` the way tools/scanners.py runs the real ones.
 #: Each reports a finding on every line of the files it is given that
-#: carries one of its marker words, in the real one's JSON shape, so a test
-#: chooses where a finding falls. Each writes its arguments to
-#: FAKE_SCANNER_LOG, and exits 2 when FAKE_SCANNER_FAIL names it.
+#: carries one of its marker words, in the real one's JSON shape and naming
+#: files as it does (bandit as given; detect-secrets relative to the -C
+#: directory), so a test chooses where a finding falls. The detect-secrets
+#: one also finds the canary's key, unless FAKE_SCANNER_NO_CANARY is set.
+#: Each writes its arguments to FAKE_SCANNER_LOG, and exits 2 when
+#: FAKE_SCANNER_FAIL names it.
 FAKE_SCANNER = '''\
 import json, os, sys
 NAME = %r
 MARKS = %r
+if NAME == 'detect_secrets' and not os.environ.get('FAKE_SCANNER_NO_CANARY'):
+    MARKS = MARKS + [('AKIA', 'AWS Access Key')]
 args = sys.argv[1:]
 if os.environ.get('FAKE_SCANNER_LOG'):
     with open(os.environ['FAKE_SCANNER_LOG'], 'a') as f:
@@ -37,12 +42,14 @@ if os.environ.get('FAKE_SCANNER_LOG'):
 if os.environ.get('FAKE_SCANNER_FAIL') == NAME:
     sys.stderr.write(NAME + ' broke\\n')
     sys.exit(2)
-files, skip = [], False
+files, root, take = [], os.getcwd(), None
 for arg in args:
-    if skip:
-        skip = False
-    elif arg in ('-f', '--exclude-secrets'):
-        skip = True
+    if take == '-C':
+        root = arg
+    if take:
+        take = None
+    elif arg in ('-f', '-x', '-C', '--exclude-secrets'):
+        take = arg
     elif not arg.startswith('-') and os.path.isfile(arg):
         files.append(arg)
 found = []
@@ -53,15 +60,15 @@ for name in files:
                 if mark in line:
                     found.append((name, number, mark, severity))
 if NAME == 'bandit':
-    print(json.dumps({'results': [
-        {'filename': './' + name, 'line_number': number,
+    print(json.dumps({'errors': [], 'results': [
+        {'filename': name, 'line_number': number,
          'issue_severity': severity, 'issue_confidence': 'HIGH',
          'test_id': 'B999', 'issue_text': mark + ' here'}
         for name, number, mark, severity in found]}))
 else:
     results = {}
     for name, number, mark, severity in found:
-        results.setdefault(name, []).append(
+        results.setdefault(os.path.relpath(name, root), []).append(
             {'type': severity, 'line_number': number})
     print(json.dumps({'results': results}))
 '''
@@ -383,21 +390,15 @@ class ScannersTest(unittest.TestCase):
         self.scanners = scanners()
 
     def test_changed_lines_are_each_hunks_new_side(self):
-        diff = ('diff --git a/a.py b/a.py\n'
-                '--- a/a.py\n+++ b/a.py\n'
-                '@@ -1 +1 @@\n-x\n+y\n'
-                '@@ -5,0 +6,3 @@\n+p\n+q\n+r\n'
-                '@@ -9,2 +11,0 @@\n-gone\n-gone\n'
-                'diff --git a/new.md b/new.md\n'
-                '--- /dev/null\n+++ b/new.md\n@@ -0,0 +1,2 @@\n+a\n+b\n'
-                'diff --git a/old.py b/old.py\n'
-                '--- a/old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n'
-                'diff --git "a/sp ace\\303\\251.py" "b/sp ace\\303\\251.py"\n'
-                '--- "a/sp ace\\303\\251.py"\n+++ "b/sp ace\\303\\251.py"\n'
-                '@@ -2 +2 @@\n-s\n+t\n')
-        self.assertEqual({'a.py': {1, 6, 7, 8}, 'new.md': {1, 2},
-                          'sp aceé.py': {2}},
-                         self.scanners.changed_lines(diff))
+        # One file's patch. Its content can hold anything: a line that adds
+        # "++ x" reads "+++ x", and a form feed is not a line break.
+        patch = (b'diff --git i/a.py w/a.py\n'
+                 b'--- i/a.py\t\n+++ w/a.py\t\n'
+                 b'@@ -1 +1 @@\n-x\n+y\n'
+                 b'@@ -5,0 +6,3 @@\n+p\n++++ not a header\n+q\x0cr\n'
+                 b'@@ -9,2 +11,0 @@\n-gone\n-gone\n'
+                 b'@@ -20 +22 @@ def f():\n-s\n+t\n')
+        self.assertEqual({1, 6, 7, 8, 22}, self.scanners.hunk_lines(patch))
 
     def test_a_high_bandit_finding_blocks_only_on_a_changed_line(self):
         report = {'results': [
@@ -410,7 +411,8 @@ class ScannersTest(unittest.TestCase):
             {'filename': 'a.py', 'line_number': 2,
              'issue_severity': 'MEDIUM', 'issue_confidence': 'LOW',
              'test_id': 'B108', 'issue_text': 'tmp'}]}
-        found = self.scanners.bandit_findings(report, {'a.py': {2}})
+        found = self.scanners.bandit_findings(
+            report, {'a.py': {2}}, os.path.normpath)
         self.assertEqual([('a.py', 2, True), ('a.py', 3, False),
                           ('a.py', 2, False)],
                          [(f.path, f.line, f.blocking) for f in found])
@@ -420,7 +422,8 @@ class ScannersTest(unittest.TestCase):
         report = {'results': {'docs/x.rst': [
             {'type': 'Secret Keyword', 'line_number': 4},
             {'type': 'Secret Keyword', 'line_number': 9}]}}
-        found = self.scanners.secret_findings(report, {'docs/x.rst': {4}})
+        found = self.scanners.secret_findings(
+            report, {'docs/x.rst': {4}}, lambda name: name)
         self.assertEqual([('docs/x.rst', 4, True), ('docs/x.rst', 9, False)],
                          [(f.path, f.line, f.blocking) for f in found])
 
@@ -1199,8 +1202,50 @@ class LightCheckTest(unittest.TestCase):
                          + out)
         runs = [run for run in self.scanned() if run[0] == 'detect_secrets']
         self.assertEqual(1, len(runs), runs)
-        self.assertNotIn('deps.lock', runs[0])
-        self.assertIn('other.txt', runs[0])
+        given = [os.path.basename(arg) for arg in runs[0]]
+        self.assertNotIn('deps.lock', given)
+        self.assertIn('other.txt', given)
+
+    def test_a_path_with_a_space_is_scanned_whatever_the_diff_config(self):
+        # git ends a patch's +++ line with a tab for a name holding a space,
+        # and diff.mnemonicPrefix changes its prefixes: neither may hide a
+        # file from the scanners.
+        self.git('config', 'diff.mnemonicPrefix', 'true')
+        self.git('config', 'diff.noprefix', 'true')
+        self.stage('my notes.md', 'A note.\n\nkey: %s\n' % SECRET_MARK)
+        code, out = self.check()
+        self.assertEqual(1, code, 'a secret in a path with a space was let '
+                         'through: ' + out)
+        self.assertIn('light check: my notes.md:3: detect-secrets: Fake Key\n',
+                      out)
+
+    def test_a_staged_module_cannot_stand_in_for_a_scanner(self):
+        # A change's own detect_secrets package, which reports nothing, is
+        # never the one that runs.
+        os.makedirs(os.path.join(self.repo, 'detect_secrets'))
+        self.stage('detect_secrets/__main__.py',
+                   'print(\'{"results": {}}\')\n')
+        self.stage('notes.md', 'key: %s\n' % SECRET_MARK)
+        code, out = self.check()
+        self.assertEqual(1, code, "a staged module stood in for the "
+                         "scanner: " + out)
+        self.assertIn('light check: notes.md:1: detect-secrets: Fake Key\n',
+                      out)
+
+    def test_a_detect_secrets_run_that_misses_its_canary_fails(self):
+        self.env['FAKE_SCANNER_NO_CANARY'] = '1'
+        self.stage('notes.md', 'plain\n')
+        code, out = self.check()
+        self.assertEqual(1, code, 'a run that found no canary passed: ' + out)
+        self.assertIn('did not report the key in its canary', out)
+
+    def test_a_binary_file_is_counted_not_scanned(self):
+        with open(os.path.join(self.repo, 'blob.bin'), 'wb') as f:
+            f.write(b'\0\1' + SECRET_MARK.encode())
+        self.git('add', 'blob.bin')
+        code, out = self.check()
+        self.assertEqual(0, code, out)
+        self.assertIn('light check: 1 binary file was not scanned\n', out)
 
     def test_the_check_fails_without_its_scanners(self):
         self.env['LIGHTCHECK_SCANNER_PYTHON'] = os.path.join(

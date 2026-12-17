@@ -22,15 +22,16 @@ for secrets: their hashes are long hex strings by design. Nor are the
 placeholders the docs' examples put where a key goes, such as APP_SECRET
 (PLACEHOLDER below).
 
-A scanner that is missing, exits with an error or prints no report is a
-failure, never a pass. LIGHTCHECK_SCANNER_PYTHON and LIGHTCHECK_SCANNER_PATH
+A scanner that is missing, exits with an error, prints no report, cannot
+parse a file or names one it was not given is a failure, never a pass, and
+so is a changed file that cannot be read. A binary file is not scanned, and
+says so. LIGHTCHECK_SCANNER_PYTHON and LIGHTCHECK_SCANNER_PATH
 name another interpreter, and a directory first on its module path, to run
 them from instead: they choose where the scanners are, never whether they
 run.
 '''
 
 import argparse
-import codecs
 import collections
 import json
 import os
@@ -56,6 +57,12 @@ NOT_SECRETS = re.compile(r'(^|/)[^/]*\.lock$')
 #: of those two: a real key, an AWS access key id among them, has no
 #: underscore, so it is still found.
 PLACEHOLDER = r'^(?:[A-Z]+(?:_[A-Z]+)+|APIKEY|X+)$'
+
+#: The key every detect-secrets run is given alongside the change's files,
+#: and must find: the access key id AWS's documentation uses as its example,
+#: spelled in two pieces so that this file does not hold it.
+CANARY = 'AKIA' + 'IOSFODNN7EXAMPLE'
+CANARY_PATH = '(the canary)'
 
 Finding = collections.namedtuple('Finding', 'path line blocking text')
 
@@ -118,54 +125,81 @@ def _run(module, args, cwd):
 
 
 def git(*args):
-    return subprocess.run(['git', *args], capture_output=True,
-                          check=True).stdout
+    '''git's output. Every path given to it is read literally: a staged path
+    holding `*`, or starting `:(`, is a name, not a pattern.'''
+    return subprocess.run(['git', '--literal-pathspecs', *args],
+                          capture_output=True, check=True).stdout
 
 
-_HUNK = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')
+#: How every diff here is written, whatever the user's configuration says:
+#: no colour, no external diff or text conversion, and paths from the
+#: repository's root.
+_PLAIN = ('--no-color', '--no-ext-diff', '--no-textconv', '--no-relative')
+
+_HUNK = re.compile(rb'@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')
 
 
-def _diff_path(target):
-    '''The path a diff's `+++` line names, or None for a deleted file.'''
-    if target == '/dev/null':
-        return None
-    if target.startswith('"'):
-        target = codecs.escape_decode(
-            target[1:-1].encode('utf-8'))[0].decode('utf-8', 'replace')
-    return target[2:] if target.startswith('b/') else target
-
-
-def changed_lines(diff):
-    '''{path: the line numbers the change adds or modifies}, from `git diff
-    -U0` output: each hunk's new side, line by line.'''
-    lines = {}
-    path = None
-    for line in diff.splitlines():
-        if line.startswith('+++ '):
-            path = _diff_path(line[4:])
-            if path is not None:
-                lines.setdefault(path, set())
-            continue
+def hunk_lines(patch):
+    '''The new-side line numbers of every hunk in one file's `git diff -U0`
+    patch, as bytes. Only a hunk's header starts with "@@": each line of a
+    hunk's content starts with "+", "-", " " or a backslash, so nothing a
+    file holds, and nothing in how the patch's own header is written, can
+    read as one.'''
+    lines = set()
+    for line in patch.split(b'\n'):
         match = _HUNK.match(line)
-        if match and path is not None:
+        if match:
             start = int(match.group(1))
             count = 1 if match.group(2) is None else int(match.group(2))
-            lines[path].update(range(start, start + count))
+            lines.update(range(start, start + count))
     return lines
 
 
-def _repo_path(name):
-    '''A scanner's name for a file, as the repository path it stands for:
-    bandit says ./a/b.py for a/b.py.'''
-    return os.path.normpath(name).replace(os.sep, '/')
+def _entries(range_args):
+    '''(path, its path before the change) for each file the change adds or
+    changes, as `git diff --raw -z` names them: exactly. A patch's header
+    does not: it quotes some names, ends a name holding a space with a tab,
+    and takes its prefixes from the user's configuration. A submodule is
+    not a file to scan.'''
+    out = git('diff', *range_args, *_PLAIN, '--raw', '-z', '-M',
+              '--diff-filter=ACMRT')
+    fields = out.split(b'\0')
+    entries = []
+    i = 0
+    while i < len(fields) and fields[i].startswith(b':'):
+        # :old-mode new-mode old-sha new-sha status, then one path, or two
+        # for a rename or a copy
+        meta = fields[i].decode('ascii').split()
+        if meta[4][0] in 'RC':
+            before, path = fields[i + 1], fields[i + 2]
+            i += 3
+        else:
+            before = path = fields[i + 1]
+            i += 2
+        if meta[1] != '160000':
+            entries.append((os.fsdecode(path), os.fsdecode(before)))
+    return entries
 
 
-def bandit_findings(report, changed):
+def changed_lines(range_args):
+    '''{path: the line numbers the change adds or modifies}, from each
+    file's own `-U0` patch. A renamed file's patch names both of its paths,
+    so only what the rename changed counts.'''
+    changed = {}
+    for path, before in _entries(range_args):
+        names = [path] if before == path else [before, path]
+        changed[path] = hunk_lines(
+            git('diff', *range_args, *_PLAIN, '-U0', '-M', '--', *names))
+    return changed
+
+
+def bandit_findings(report, changed, locate):
     '''Findings from bandit's JSON report, judged against the changed
-    lines.'''
+    lines. `locate(name)` is the repository path of a file the scanner
+    names.'''
     findings = []
     for result in report.get('results', []):
-        path = _repo_path(result['filename'])
+        path = locate(result['filename'])
         line = result['line_number']
         on_change = line in changed.get(path, ())
         severity = result.get('issue_severity', '')
@@ -178,12 +212,12 @@ def bandit_findings(report, changed):
     return findings
 
 
-def secret_findings(report, changed):
+def secret_findings(report, changed, locate):
     '''Findings from detect-secrets' JSON report, judged against the changed
     lines: any secret on one blocks.'''
     findings = []
     for name, results in report.get('results', {}).items():
-        path = _repo_path(name)
+        path = locate(name)
         for result in results:
             line = result['line_number']
             findings.append(Finding(
@@ -192,72 +226,127 @@ def secret_findings(report, changed):
     return findings
 
 
+def _key(cwd, name):
+    '''One spelling for a file, however a scanner names it: relative to its
+    working directory or not, through a symlinked temp directory or not,
+    in whichever case the file system folds to.'''
+    return os.path.normcase(os.path.realpath(os.path.join(cwd, name)))
+
+
 def judge(changed, content):
     '''Run both scanners over the changed files and judge what they find.
 
     `changed` is {path: changed line numbers}; `content(path)` is the bytes
-    the change gives that path, or None for none. Returns (findings on
-    changed lines, how many were on lines the change leaves alone).'''
+    the change gives that path. Returns (findings on changed lines, how many
+    were on lines the change leaves alone, how many files were binary and
+    not scanned).'''
     with tempfile.TemporaryDirectory(prefix='scanners-') as tmp:
-        python, text = [], []
-        for path in sorted(changed):
+        # The scanners run from an empty directory and are given each file
+        # by its absolute path: `python -m` puts its working directory first
+        # on the module path, where a change's own files could stand in for
+        # a scanner or a module it imports. Each file has a directory of its
+        # own, so two paths a case-insensitive file system would fold
+        # together stay two files.
+        cwd = os.path.join(tmp, 'cwd')
+        os.mkdir(cwd)
+        files = os.path.join(tmp, 'files')
+        os.mkdir(files)
+        where = {}
+        python, text, binary = [], [], 0
+        for n, path in enumerate(sorted(changed)):
             data = content(path)
-            if data is None or b'\0' in data:
+            if data is None:
+                raise ScannerError('could not read %s as the change has it'
+                                   % path)
+            if b'\0' in data:
+                binary += 1
                 continue
-            target = os.path.join(tmp, *path.split('/'))
-            os.makedirs(os.path.dirname(target), exist_ok=True)
+            target = os.path.join(files, str(n), path.rsplit('/', 1)[-1])
+            os.makedirs(os.path.dirname(target))
             with open(target, 'wb') as f:
                 f.write(data)
+            where[_key(cwd, target)] = path
             if path.endswith('.py'):
-                python.append(path)
+                python.append(target)
             if not NOT_SECRETS.search(path):
-                text.append(path)
+                text.append(target)
+
+        def locate_in(root):
+            def locate(name):
+                try:
+                    return where[_key(root, name)]
+                except KeyError:
+                    raise ScannerError('a scanner reported %r, a file it was '
+                                       'not given' % name)
+            return locate
+
         findings = []
         if python:
-            report = _run('bandit', ['-f', 'json', '-q', '--exit-zero',
-                                     *python], tmp)
-            findings += bandit_findings(report, changed)
+            # -x: bandit's own default exclusions match any path holding
+            # .git, .tox and the like, .github/ included, and would drop a
+            # file given to it by name without a word.
+            report = _run('bandit', [
+                '-f', 'json', '-q', '--exit-zero',
+                '-x', os.path.join(tmp, 'excludes-nothing'), *python], cwd)
+            locate = locate_in(cwd)
+            if report.get('errors'):
+                raise ScannerError('bandit could not read %s' % ', '.join(
+                    '%s (%s)' % (locate(e['filename']), e.get('reason', '?'))
+                    for e in report['errors']))
+            findings += bandit_findings(report, changed, locate)
         if text:
+            # detect-secrets drops, without a word, a file outside the
+            # directory it runs as if started in: -C names the files'
+            # directory, while the process itself starts in the empty one.
+            # A canary holding a key it must find is scanned with them, so a
+            # run that dropped files fails instead of passing.
+            canary = os.path.join(files, 'canary.txt')
+            with open(canary, 'w') as f:
+                f.write("key = '%s'\n" % CANARY)
+            where[_key(cwd, canary)] = CANARY_PATH
             # --no-verify: detect-secrets otherwise checks some kinds of
             # secret by calling their provider's API, which would send what
             # it found over the network.
             report = _run('detect_secrets',
-                          ['scan', '--no-verify', '--exclude-secrets',
-                           PLACEHOLDER, *text], tmp)
-            findings += secret_findings(report, changed)
+                          ['-C', files, 'scan', '--no-verify',
+                           '--exclude-secrets', PLACEHOLDER, canary, *text],
+                          cwd)
+            found = secret_findings(report, changed, locate_in(files))
+            if not any(f.path == CANARY_PATH for f in found):
+                raise ScannerError('detect-secrets did not report the key '
+                                   'in its canary, so it may have scanned '
+                                   'none of the files it was given')
+            findings += [f for f in found if f.path != CANARY_PATH]
     on_change = [f for f in findings if f.line in changed.get(f.path, ())]
-    return on_change, len(findings) - len(on_change)
+    return on_change, len(findings) - len(on_change), binary
 
 
 def _blob(spec):
-    out = subprocess.run(['git', 'show', spec], capture_output=True)
+    '''The bytes of a blob, or None if git has none by that name.'''
+    out = subprocess.run(['git', 'cat-file', 'blob', spec],
+                         capture_output=True)
     return out.stdout if out.returncode == 0 else None
-
-
-_DIFF = ('-U0', '--no-color', '--no-ext-diff', '-M', '--diff-filter=ACMRT')
 
 
 def staged():
     '''The staged change against HEAD: (changed lines, content).'''
-    changed = changed_lines(
-        git('diff', '--cached', *_DIFF).decode('utf-8', 'replace'))
-    return changed, lambda path: _blob(':' + path)
+    return changed_lines(['--cached']), lambda path: _blob(':' + path)
 
 
 def since(base):
     '''HEAD's change since its merge base with `base`: (changed lines,
     content).'''
-    changed = changed_lines(
-        git('diff', base + '...HEAD', *_DIFF).decode('utf-8', 'replace'))
-    return changed, lambda path: _blob('HEAD:' + path)
+    return (changed_lines([base + '...HEAD']),
+            lambda path: _blob('HEAD:' + path))
 
 
 def messages(change):
-    '''(message, blocks) for each finding on a changed line, one for the
-    count left alone, or one for a scanner that could not report.'''
+    '''(message, blocks) for each finding on a changed line, one each for
+    the count left alone and the binary files not scanned, or one for a
+    scanner that could not report.'''
     changed, content = change
     try:
-        findings, untouched = judge(changed, content)
+        findings, untouched, binary = judge(changed, content)
     except ScannerError as e:
         return [(str(e), True)]
     out = [('%s:%d: %s%s' % (f.path, f.line, f.text,
@@ -266,6 +355,9 @@ def messages(change):
     if untouched:
         out.append(('the security scanners found %d more on lines this '
                     'change leaves alone; not judged' % untouched, False))
+    if binary:
+        out.append(('%d binary %s not scanned' % (
+            binary, 'file was' if binary == 1 else 'files were'), False))
     return out
 
 
