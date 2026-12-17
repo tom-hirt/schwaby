@@ -25,21 +25,26 @@ HOOKS = os.path.join(ROOT, 'tools', 'hooks')
 #: Each reports a finding on every line of the files it is given that
 #: carries one of its marker words, in the real one's JSON shape and naming
 #: files as it does (bandit as given; detect-secrets relative to the -C
-#: directory), so a test chooses where a finding falls. The detect-secrets
-#: one also finds the canary's key, unless FAKE_SCANNER_NO_CANARY is set.
-#: Each writes its arguments to FAKE_SCANNER_LOG, and exits 2 when
-#: FAKE_SCANNER_FAIL names it.
+#: directory), so a test chooses where a finding falls. They take their
+#: settings from fake.json beside them, not from the environment, which the
+#: scanners are run without: the detect-secrets one also finds the canary's
+#: key unless "no_canary" is set; each logs its arguments and the names in
+#: its environment to "log", and exits 2 when "fail" names it.
 FAKE_SCANNER = '''\
 import json, os, sys
 NAME = %r
 MARKS = %r
-if NAME == 'detect_secrets' and not os.environ.get('FAKE_SCANNER_NO_CANARY'):
+here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+with open(os.path.join(here, 'fake.json')) as f:
+    config = json.load(f)
+if NAME == 'detect_secrets' and not config.get('no_canary'):
     MARKS = MARKS + [('AKIA', 'AWS Access Key')]
 args = sys.argv[1:]
-if os.environ.get('FAKE_SCANNER_LOG'):
-    with open(os.environ['FAKE_SCANNER_LOG'], 'a') as f:
-        f.write(json.dumps([NAME] + args) + '\\n')
-if os.environ.get('FAKE_SCANNER_FAIL') == NAME:
+if config.get('log'):
+    with open(config['log'], 'a') as f:
+        f.write(json.dumps({'name': NAME, 'args': args,
+                            'env': sorted(os.environ)}) + '\\n')
+if config.get('fail') == NAME:
     sys.stderr.write(NAME + ' broke\\n')
     sys.exit(2)
 files, root, take = [], os.getcwd(), None
@@ -79,14 +84,22 @@ LOW_MARK = 'LOW' + 'MARK'
 SECRET_MARK = 'SECRET' + 'MARK'  # pragma: allowlist secret
 
 
-def fake_scanners(root):
-    '''A directory holding the stand-in scanners, to put on PYTHONPATH.'''
+def fake_scanners(root, **config):
+    '''A directory holding the stand-in scanners, to put on PYTHONPATH, set
+    as `config` says (see FAKE_SCANNER).'''
     for name, marks in (('bandit', [(HIGH_MARK, 'HIGH'), (LOW_MARK, 'LOW')]),
                         ('detect_secrets', [(SECRET_MARK, 'Fake Key')])):
         os.makedirs(os.path.join(root, name))
         with open(os.path.join(root, name, '__main__.py'), 'w') as f:
             f.write(FAKE_SCANNER % (name, marks))
+    set_fakes(root, **config)
     return root
+
+
+def set_fakes(root, **config):
+    '''Rewrite the stand-in scanners' settings.'''
+    with open(os.path.join(root, 'fake.json'), 'w') as f:
+        json.dump(config, f)
 
 
 def scanners():
@@ -438,6 +451,21 @@ class ScannersTest(unittest.TestCase):
         for value in keys + ('hunter2', '0x5EC07', 'Some_Real_Value'):
             self.assertFalse(placeholder.match(value), value)
 
+    def test_the_scanners_environment_is_built_from_nothing(self):
+        hook = {'PATH': '/bin', 'HOME': '/home/x', 'PYTHONPATH': '/evil',
+                'HTTPS_PROXY': 'http://proxy.invalid:1', 'GITHUB_TOKEN': 'x',
+                'PYTHONUTF8': '0'}
+        with mock.patch.dict(os.environ, hook, clear=True):
+            env = self.scanners.scanner_environment()
+        self.assertEqual({'PATH': '/bin', 'HOME': '/home/x',
+                          'PYTHONUTF8': '1'}, env)
+        # The stand-ins' directory is the one module path ever given.
+        hook[self.scanners.PATH_VARIABLE] = '/fakes'
+        with mock.patch.dict(os.environ, hook, clear=True):
+            env = self.scanners.scanner_environment()
+        self.assertEqual('/fakes', env['PYTHONPATH'])
+        self.assertNotIn('HTTPS_PROXY', env)
+
     def test_a_lock_file_is_not_scanned_for_secrets(self):
         not_secrets = self.scanners.NOT_SECRETS
         self.assertTrue(not_secrets.search('tools/scanners.lock'))
@@ -459,11 +487,11 @@ class ScannersTest(unittest.TestCase):
     def test_a_scanner_that_breaks_fails(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        fakes = fake_scanners(os.path.join(tmp.name, 'fakes'))
+        fakes = fake_scanners(os.path.join(tmp.name, 'fakes'),
+                              fail='detect_secrets')
         with mock.patch.dict(os.environ, {
                 self.scanners.PYTHON_VARIABLE: sys.executable,
-                self.scanners.PATH_VARIABLE: fakes,
-                'FAKE_SCANNER_FAIL': 'detect_secrets'}):
+                self.scanners.PATH_VARIABLE: fakes}):
             messages = self.scanners.messages(
                 ({'a.py': {1}}, lambda path: b'x = 1\n'))
         self.assertEqual(1, len(messages))
@@ -521,12 +549,10 @@ class LightCheckTest(unittest.TestCase):
         # runs it with the stand-ins, which find nothing a test's file does
         # not ask them to; the real scanners are never installed for a test.
         self.scanners_log = os.path.join(self.tmp.name, 'scanners.log')
-        self.env.update(
-            LIGHTCHECK_SCANNER_PYTHON=sys.executable,
-            LIGHTCHECK_SCANNER_PATH=fake_scanners(
-                os.path.join(self.tmp.name, 'fakes')),
-            FAKE_SCANNER_LOG=self.scanners_log)
-        self.env.pop('FAKE_SCANNER_FAIL', None)
+        self.fakes = fake_scanners(os.path.join(self.tmp.name, 'fakes'),
+                                   log=self.scanners_log)
+        self.env.update(LIGHTCHECK_SCANNER_PYTHON=sys.executable,
+                        LIGHTCHECK_SCANNER_PATH=self.fakes)
         self.repo = os.path.join(self.tmp.name, 'repo')
         os.makedirs(self.repo)
         self.git('init', '-q')
@@ -1149,12 +1175,39 @@ class LightCheckTest(unittest.TestCase):
                          + out)
         self.assertEqual('active', self.last_ran())
 
-    def scanned(self):
-        '''Each scanner run, as [name, its arguments].'''
+    def runs(self):
+        '''Each scanner run: {"name", "args", "env": the names in its
+        environment}.'''
         if not os.path.exists(self.scanners_log):
             return []
         with open(self.scanners_log) as f:
             return [json.loads(line) for line in f]
+
+    def scanned(self):
+        '''Each scanner run, as [name, its arguments].'''
+        return [[run['name']] + run['args'] for run in self.runs()]
+
+    def test_the_scanners_run_without_the_hooks_environment(self):
+        # Neither a proxy, a token nor a module path a contributor exports
+        # reaches a scanner: only what an interpreter needs to start.
+        self.env.update(HTTPS_PROXY='http://proxy.invalid:1',
+                        HTTP_PROXY='http://proxy.invalid:1',
+                        GITHUB_TOKEN='x', PYTHONSTARTUP='/x.py',
+                        PYTHONHOME='/x', REQUESTS_CA_BUNDLE='/x.pem')
+        self.stage('mod.py', 'import os\n\n\ndef f():\n    return 2\n')
+        code, out = self.check()
+        self.assertEqual(0, code, out)
+        runs = self.runs()
+        self.assertEqual(['bandit', 'detect_secrets'],
+                         sorted(run['name'] for run in runs))
+        allowed = set(scanners().SCANNER_ENVIRONMENT) | {
+            'PYTHONUTF8', 'PYTHONPATH'}
+        for run in runs:
+            # An interpreter may set a few of its own on starting.
+            extra = set(run['env']) - allowed - {'__CF_USER_TEXT_ENCODING',
+                                                 'LC_CTYPE'}
+            self.assertEqual(set(), extra, run['name'])
+            self.assertIn('PYTHONUTF8', run['env'])
 
     def test_a_high_finding_on_a_staged_line_is_refused(self):
         self.stage('mod.py', 'import os\n\n\ndef f():\n'
@@ -1233,7 +1286,7 @@ class LightCheckTest(unittest.TestCase):
                       out)
 
     def test_a_detect_secrets_run_that_misses_its_canary_fails(self):
-        self.env['FAKE_SCANNER_NO_CANARY'] = '1'
+        set_fakes(self.fakes, log=self.scanners_log, no_canary=True)
         self.stage('notes.md', 'plain\n')
         code, out = self.check()
         self.assertEqual(1, code, 'a run that found no canary passed: ' + out)
