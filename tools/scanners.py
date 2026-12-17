@@ -13,11 +13,12 @@ can never move the versions the suite tests. They make no network call.
 What blocks: a bandit finding of HIGH severity on a line the change adds or
 modifies, and any detect-secrets finding on such a line, since a committed
 secret is published for good. detect-secrets runs with --no-verify, so
-nothing it finds is sent anywhere. Everything else they report on the changed
-lines is printed and does not block, and findings on lines the change leaves
-alone are counted, not judged. A known false positive is marked on its own
-line: `# nosec B602` for bandit, naming the test it answers, or
-`# pragma: allowlist secret` for detect-secrets. Lock files are not scanned
+nothing it finds is sent anywhere, and both run in an environment built
+from nothing (SCANNER_ENVIRONMENT), not the hook's. Everything else they
+report on the changed lines is printed and does not block, and findings on
+lines the change leaves alone are counted, not judged. A known false
+positive is marked on its own line: `# nosec B602` for bandit, naming the
+test it answers, or `# pragma: allowlist secret` for detect-secrets. Lock files are not scanned
 for secrets: their hashes are long hex strings by design. Nor are the
 placeholders the docs' examples put where a key goes, such as APP_SECRET
 (PLACEHOLDER below).
@@ -93,6 +94,31 @@ def install():
                    check=True)
 
 
+#: The only variables a scanner is given from the hook's environment: what
+#: an interpreter needs to start, find programs and make temp files. A
+#: proxy, a token, a module path or a CA bundle a contributor exports never
+#: reaches a third-party tool, and neither scanner has a network feature
+#: left to use one (bandit has none; detect-secrets runs with --no-verify).
+#: LD_LIBRARY_PATH is kept for an interpreter built with a shared libpython
+#: it finds only that way, which would otherwise not start at all.
+SCANNER_ENVIRONMENT = ('PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT',
+                       'SYSTEMDRIVE', 'WINDIR', 'USERPROFILE', 'COMSPEC',
+                       'PATHEXT', 'LD_LIBRARY_PATH')
+
+
+def scanner_environment():
+    '''The environment the scanners run in, built from nothing.'''
+    env = {name: os.environ[name] for name in SCANNER_ENVIRONMENT
+           if name in os.environ}
+    # UTF-8 mode: detect-secrets opens files in the locale's encoding and
+    # skips, without a word, one that does not decode (on Windows, a UTF-8
+    # file holding a curly quote). judge() gives it UTF-8 copies only.
+    env['PYTHONUTF8'] = '1'
+    if os.environ.get(PATH_VARIABLE):
+        env['PYTHONPATH'] = os.environ[PATH_VARIABLE]
+    return env
+
+
 def _scanner_command(module):
     '''How to run a scanner's module, and the environment to run it in.'''
     python = os.environ.get(PYTHON_VARIABLE) or venv_python()
@@ -100,17 +126,7 @@ def _scanner_command(module):
         raise ScannerError(
             'the security scanners are not installed (%s is missing); %s '
             'builds them from tools/scanners.lock' % (python, INSTALL))
-    env = dict(os.environ)
-    # UTF-8 mode: detect-secrets opens files in the locale's encoding and
-    # skips, without a word, one that does not decode (on Windows, a UTF-8
-    # file holding a curly quote). judge() gives it UTF-8 copies only.
-    env['PYTHONUTF8'] = '1'
-    extra = os.environ.get(PATH_VARIABLE)
-    if extra:
-        env['PYTHONPATH'] = extra
-    else:
-        env.pop('PYTHONPATH', None)
-    return [python, '-m', module], env
+    return [python, '-m', module], scanner_environment()
 
 
 def _run(module, args, cwd):

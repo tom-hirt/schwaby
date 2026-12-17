@@ -458,10 +458,15 @@ red-proof of only the entries whose code changed, keep each one cheap.
 12. **A pushed tag is never moved.** A late change, a documentation fix
     included, goes into the next patch release, cut from `main` like any
     other. A hotfix to a released version, when `main` holds changes that
-    must not ship with it, branches from that version's tag, and the same fix
-    reaches `main` by its own pull request; the publish workflow refuses a
-    commit `main` does not hold, so such a release is planned with the
-    maintainer before it is cut. git will not move a tag ref a client already holds, and says
+    must not ship with it, is cut on a branch `hotfix-X.Y.Z` from that
+    version's tag. Its fixes go in as pull requests into that branch, its
+    proofs run at its head, and its tag goes on that proved head. Each fix
+    also reaches `main` by its own pull request, and once both are done the
+    branch is archived: kept as `refs/archive/hotfix-X.Y.Z` at its tip, and
+    deleted. That tag names a commit `main` never holds, and the publish
+    workflow refuses such a commit, so as it stands a hotfix cannot be
+    published: how it will be is planned with the maintainer before one is
+    cut. git will not move a tag ref a client already holds, and says
     nothing while declining to, so anyone who fetched the old one keeps it
     silently, and the check most likely to care, whether this artifact
     matches the tag I audited, is exactly the one that gets a confident wrong
