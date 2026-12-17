@@ -462,8 +462,10 @@ red-proof of only the entries whose code changed, keep each one cheap.
     version's tag. Its fixes go in as pull requests into that branch, its
     proofs run at its head, and its tag goes on that proved head. Each fix
     also reaches `main` by its own pull request, and once both are done the
-    branch is archived. The publish workflow refuses a commit `main` does
-    not hold, so such a release is planned with the maintainer before it is
+    branch is archived: kept as `refs/archive/hotfix-X.Y.Z` at its tip, and
+    deleted. That tag names a commit `main` never holds, and the publish
+    workflow refuses such a commit, so as it stands a hotfix cannot be
+    published: how it will be is planned with the maintainer before one is
     cut. git will not move a tag ref a client already holds, and says
     nothing while declining to, so anyone who fetched the old one keeps it
     silently, and the check most likely to care, whether this artifact

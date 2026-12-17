@@ -16,9 +16,9 @@ secret is published for good. detect-secrets runs with --no-verify, so
 nothing it finds is sent anywhere, and both run in an environment built
 from nothing (SCANNER_ENVIRONMENT), not the hook's. Everything else they
 report on the changed lines is printed and does not block, and findings on
-lines the change leaves alone are counted, not judged. A known false positive is marked on its own
-line: `# nosec B602` for bandit, naming the test it answers, or
-`# pragma: allowlist secret` for detect-secrets. Lock files are not scanned
+lines the change leaves alone are counted, not judged. A known false
+positive is marked on its own line: `# nosec B602` for bandit, naming the
+test it answers, or `# pragma: allowlist secret` for detect-secrets. Lock files are not scanned
 for secrets: their hashes are long hex strings by design. Nor are the
 placeholders the docs' examples put where a key goes, such as APP_SECRET
 (PLACEHOLDER below).
@@ -99,9 +99,11 @@ def install():
 #: proxy, a token, a module path or a CA bundle a contributor exports never
 #: reaches a third-party tool, and neither scanner has a network feature
 #: left to use one (bandit has none; detect-secrets runs with --no-verify).
+#: LD_LIBRARY_PATH is kept for an interpreter built with a shared libpython
+#: it finds only that way, which would otherwise not start at all.
 SCANNER_ENVIRONMENT = ('PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT',
                        'SYSTEMDRIVE', 'WINDIR', 'USERPROFILE', 'COMSPEC',
-                       'PATHEXT')
+                       'PATHEXT', 'LD_LIBRARY_PATH')
 
 
 def scanner_environment():

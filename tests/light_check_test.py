@@ -1204,9 +1204,12 @@ class LightCheckTest(unittest.TestCase):
         allowed = set(scanners().SCANNER_ENVIRONMENT) | {
             'PYTHONUTF8', 'PYTHONPATH'}
         for run in runs:
-            # An interpreter may set a few of its own on starting.
+            # An interpreter may set a few of its own on starting: macOS's
+            # text encoding, locale coercion's LC_CTYPE, and a Windows venv
+            # launcher's note of where it was started from.
             extra = set(run['env']) - allowed - {'__CF_USER_TEXT_ENCODING',
-                                                 'LC_CTYPE'}
+                                                 'LC_CTYPE',
+                                                 '__PYVENV_LAUNCHER__'}
             self.assertEqual(set(), extra, run['name'])
             self.assertIn('PYTHONUTF8', run['env'])
 
